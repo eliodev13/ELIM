@@ -1,156 +1,97 @@
-#include <iostream>
 #include <opencv2/opencv.hpp>
-
-using namespace std;
 using namespace cv;
+using namespace std;
 
-#define UL 0
-#define UR 1
-#define LL 2
-#define LR 3
+// ================= SPLIT & MERGE =================
+// 3 passi:   1) SPLIT   2) MERGE   3) COLORA
+//
+// Quadranti, si leggono come un libro:   0 1
+//                                        2 3
+//   colonna = i % 2      riga = i / 2
+//
+// Lati in senso orario: SOPRA {0,1}  DESTRA {1,3}  SOTTO {2,3}  SINISTRA {0,2}
+// Il lato opposto di LATO[l] e' LATO[l+2]
+// =================================================
 
-class TNode {
-    Rect region;
-    TNode* children[4] = { nullptr };
-    vector<TNode*> merged;
-    bool isMerged[4] = { false };
-    double stdDev, mean;
+const double TH = 8;  // soglia: omogeneo se dev. standard <= TH
+const int MIN = 6;    // non dividere sotto questa larghezza
 
-public:
-    TNode(Rect r) : region(r) {}
-    Rect getRegion() { return region; }
-    TNode* getChild(int index) { return children[index]; }
-    bool getIsMerged(int index) { return isMerged[index]; }
-    vector<TNode*> getMerged() { return merged; }
-    double getStdDev() { return stdDev; }
-    double getMean() { return mean; }
+const int LATO[4][2] = {{0, 1}, {1, 3}, {2, 3}, {0, 2}};
 
-    void setChild(int index, TNode* node) { children[index] = node; }
-    void setChildMerged(int index) { isMerged[index] = true; }
-    void addChildMerged(TNode* root) { merged.push_back(root); }
-    void setStdDev(double stdDev) { this->stdDev = stdDev; }
-    void setMean(double mean) { this->mean = mean; }
+struct Nodo {
+    Rect r;                // area del nodo
+    Scalar media;
+    double sd;             // dev. standard (max sui canali)
+    Nodo* figlio[4] = {};  // tutti nullptr = foglia
+    vector<Nodo*> unite;   // regioni fuse in un unico gruppo
+    bool preso[4] = {};    // figlio[i] e' gia' nel gruppo?
 };
 
-TNode* split(Mat src, Rect region, double th, int minWidth) {
-    TNode* root = new TNode(region);
-    Scalar mean, stdDev;
-    meanStdDev(src(region), mean, stdDev);
-    root->setStdDev(stdDev[0]);
-    root->setMean(mean[0]);
+bool omogeneo(Nodo* n) { return n->sd <= TH; }
 
-    if (region.width > minWidth && root->getStdDev() > th) {
-        int halfWidth = region.width / 2;
-        int halfHeight = region.height / 2;
-
-        root->setChild(UL, split(src, Rect(region.x, region.y, halfHeight, halfWidth), th, minWidth));
-        root->setChild(UR, split(src, Rect(region.x, region.y + halfWidth, halfHeight, halfWidth), th, minWidth));
-        root->setChild(LL, split(src, Rect(region.x + halfHeight, region.y, halfHeight, halfWidth), th, minWidth));
-        root->setChild(LR, split(src, Rect(region.x + halfHeight, region.y + halfWidth, halfHeight, halfWidth), th, minWidth));
+// 1) SPLIT: non omogeneo e abbastanza grande -> dividi in 4
+Nodo* split(const Mat& img, Rect r) {
+    Nodo* n = new Nodo{r};
+    Scalar sd;
+    meanStdDev(img(r), n->media, sd);
+    n->sd = max({sd[0], sd[1], sd[2]});
+    if (!omogeneo(n) && r.width > MIN) {
+        int w = r.width / 2, h = r.height / 2;
+        for (int i = 0; i < 4; i++)
+            n->figlio[i] = split(img, Rect(r.x + i % 2 * w, r.y + i / 2 * h, w, h));
     }
-
-    rectangle(src, region, 0);
-    return root;
+    return n;
 }
 
-bool mergeRegion(TNode* root, vector<int> indices, double th, int minWidth) {
-    TNode* c0 = root->getChild(indices[0]);
-    TNode* c1 = root->getChild(indices[1]);
-    TNode* c2 = root->getChild(indices[2]);
-    TNode* c3 = root->getChild(indices[3]);
-    bool merged = false;
-
-    if (c0->getStdDev() <= th && c1->getStdDev() <= th) {
-        merged = true;
-        root->addChildMerged(c0);
-        root->setChildMerged(indices[0]);
-        root->addChildMerged(c1);
-        root->setChildMerged(indices[1]);
-
-        if (c2->getStdDev() <= th && c3->getStdDev() <= th) {
-            root->addChildMerged(c2);
-            root->setChildMerged(indices[2]);
-            root->addChildMerged(c3);
-            root->setChildMerged(indices[3]);
-        } else {
-            doMerge(c2, th, minWidth);
-            doMerge(c3, th, minWidth);
-        }
-    }
-    
-    return merged;
+void unisci(Nodo* n, int i) {
+    n->unite.push_back(n->figlio[i]);
+    n->preso[i] = true;
 }
 
-void doMerge(TNode* root, double th, int minWidth) {
-    if (root->getRegion().width > minWidth && root->getStdDev() > th) {
-        if (!(mergeRegion(root, { UL, UR, LL, LR }, th, minWidth) ||
-              mergeRegion(root, { UR, LR, UL, LL }, th, minWidth) ||
-              mergeRegion(root, { LL, LR, UL, UR }, th, minWidth) ||
-              mergeRegion(root, { UL, LL, UR, LR }, th, minWidth))) {
-            for (int i = 0; i < 4; i++) {
-                doMerge(root->getChild(i), th, minWidth);
-            }
-        }
-    } else {
-        root->addChildMerged(root);
-        for (int i = 0; i < 4; i++) {
-            root->setChildMerged(i);
+// 2) MERGE: cerca un lato omogeneo, poi prova il lato opposto
+void merge(Nodo* n) {
+    if (!n->figlio[0]) { n->unite = {n}; return; }  // foglia: gruppo di se stessa
+
+    Nodo** f = n->figlio;
+    for (int l = 0; l < 4; l++) {
+        auto [a, b] = LATO[l];
+        auto [c, d] = LATO[(l + 2) % 4];  // lato opposto
+        if (omogeneo(f[a]) && omogeneo(f[b])) {
+            unisci(n, a); unisci(n, b);
+            if (omogeneo(f[c]) && omogeneo(f[d])) { unisci(n, c); unisci(n, d); }
+            else { merge(f[c]); merge(f[d]); }
+            return;
         }
     }
+    for (int i = 0; i < 4; i++) merge(f[i]);  // nessun lato omogeneo: scendi
 }
 
-void segment(Mat& segmented, TNode* root) {
-    vector<TNode*> mergedRegions = root->getMerged();
-    if (mergedRegions.empty()) {
-        for (int i = 0; i < 4; i++) {
-            segment(segmented, root->getChild(i));
-        }
-    } else {
-        double avgIntensity = 0.0;
-        for (auto region : mergedRegions) {
-            avgIntensity += region->getMean();
-        }
-        avgIntensity /= mergedRegions.size();
-
-        for (auto region : mergedRegions) {
-            segmented(region->getRegion()) = (int)avgIntensity;
-        }
+// 3) COLORA: il gruppo prende la media delle sue regioni, poi scendi nei figli non presi
+void colora(Mat& out, Nodo* n) {
+    if (!n->unite.empty()) {
+        Scalar m;
+        for (Nodo* u : n->unite) m += u->media;
+        m /= (double)n->unite.size();
+        for (Nodo* u : n->unite) out(u->r).setTo(m);
     }
-
-    if (mergedRegions.size() > 1) {
-        for (int i = 0; i < 4; i++) {
-            if (!root->getIsMerged(i)) {
-                segment(segmented, root->getChild(i));
-            }
-        }
-    }
-}
-
-Mat splitAndMerge(Mat src, double th, int minWidth) {
-    int dim = exp2(floor(log2(min(src.cols, src.rows))));
-    Mat cropped = src(Rect(0, 0, dim, dim)).clone();
-    GaussianBlur(cropped, cropped, Size(5, 5), 0);
-
-    TNode* root = split(cropped, Rect(0, 0, cropped.rows, cropped.cols), th, minWidth);
-    doMerge(root, th, minWidth);
-
-    Mat segmented = cropped.clone();
-    segment(segmented, root);
-
-    return segmented;
+    for (int i = 0; i < 4; i++)
+        if (n->figlio[i] && !n->preso[i]) colora(out, n->figlio[i]);
 }
 
 int main() {
-    Mat img = imread("../images/cameraman.tif", IMREAD_GRAYSCALE);
-    
-    if (img.empty()) {
-        cout << "Error reading image" << endl;
-        return -1;
-    }
-    
-    imshow("original", img);
-    imshow("split and merge image", splitAndMerge(img, 8, 6));
+    Mat img = imread("lenna.jpg");
+    if (img.empty()) return cerr << "Errore lettura immagine\n", -1;
+
+    int d = 1 << (int)log2(min(img.cols, img.rows));  // quadrato con lato potenza di 2
+    Mat s;
+    GaussianBlur(img(Rect(0, 0, d, d)).clone(), s, Size(5, 5), 0);  // clone: il blur non vede fuori dal quadrato
+
+    Nodo* root = split(s, Rect(0, 0, d, d));  // 1
+    merge(root);                              // 2
+    Mat out = s.clone();
+    colora(out, root);                        // 3
+
+    imshow("originale", img);
+    imshow("split and merge", out);
     waitKey();
-    
-    return 0;
 }
