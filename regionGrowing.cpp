@@ -28,33 +28,27 @@ Mat grow(Mat src, Mat out, Mat mask, Point seed, int thresh) {
 				continue;
 			}
 			else {
-                uchar delta;
+                double delta; // double: con uchar la somma dei quadrati andava in overflow (>255)
                 if (src.channels() == 1) {
                     delta = abs(src.at<uchar>(center) - src.at<uchar>(estimatedPoint));
-                } 
-				
+                }
+
 				else {
                     Vec3b centerPixel = src.at<Vec3b>(center);
                     Vec3b estimatedPixel = src.at<Vec3b>(estimatedPoint);
-                    delta = 0;
+                    double sum = 0;
 
-                    for (int i = 0; i < 3; i++) {
-                        delta += pow(centerPixel[i] - estimatedPixel[i], 2);
+                    for (int c = 0; c < 3; c++) {
+                        double d = (double)centerPixel[c] - (double)estimatedPixel[c];
+                        sum += d * d;
                     }
+                    // Distanza euclidea nello spazio colore: stessa scala del caso in grigio
+                    delta = sqrt(sum);
                 }
 
 				// Verifica se il punto stimato soddisfa i criteri per essere aggiunto alla regione in crescita
                 if ((out.at<uchar>(estimatedPoint) == 0) && (delta < thresh) && (mask.at<uchar>(estimatedPoint) == 0)) {
-                    // Controlla se il pixel stimato non è già incluso nella regione
-                    // out.at<uchar>(estimatedPoint) == 0
-
-                    // Controlla se la differenza tra il pixel stimato e il pixel del centro della regione è inferiore alla soglia
-                    // delta < thresh
-
-                    // Controlla se il pixel stimato non è già stato visitato
-                    // mask.at<uchar>(estimatedPoint) == 0
-
-                    // Se tutte le condizioni sono soddisfatte, il pixel stimato viene considerato idoneo per essere aggiunto alla regione in crescita
+                    // Condizioni soddisfatte: pixel non ancora in una regione, simile al centro, non ancora visitato
                     mask.at<uchar>(estimatedPoint) = 1; // Segna il pixel come visitato nella maschera
                     pointStack.push(estimatedPoint);    // Aggiunge il pixel stimato allo stack dei punti da visitare
                 }
@@ -87,7 +81,9 @@ void regionGrowing(Mat src, double minRegionFactor, int maxRegionNumber, int thr
                     labels++; // Incrementa l'etichetta per la prossima regione.
 
                     // Mostra la regione corrente (per debug o visualizzazione).
-                    imshow("region", mask * 255);
+                    Mat view = Mat::zeros(src.size(), src.type()); // immagine nera, stesso tipo di src
+                    src.copyTo(view, mask);                        // copia solo i pixel della regione
+                    imshow("region", view);
                     waitKey(0);
 
                     // Se il numero massimo di regioni viene superato, termina con un messaggio di errore.
@@ -108,7 +104,7 @@ void regionGrowing(Mat src, double minRegionFactor, int maxRegionNumber, int thr
 
 
 int main() {
-	Mat img = imread("../images/lenna.jpg", IMREAD_GRAYSCALE);
+	Mat img = imread("lenna.jpg", IMREAD_COLOR);
 
 	if (img.empty()) {
 		cout << "Error reading image" << endl;
@@ -120,7 +116,7 @@ int main() {
 	}
 
 	imshow("original", img);
-	regionGrowing(img, .01, 4, 2);
+	regionGrowing(img, .01, 6, 10);
 
 	waitKey(0);
 
